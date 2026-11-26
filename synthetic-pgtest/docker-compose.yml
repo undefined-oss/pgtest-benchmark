@@ -1,0 +1,91 @@
+# vitest stack, started by the `test` script via `nub run test:db:up`.
+# Ports differ from the sibling integresql repo (pg 5433, API 5050) so both benchmark stacks
+# can run side by side.
+services:
+  timescale-test:
+    image: timescale/timescaledb:2.29.2-pg18
+    container_name: metered-timescale-pgtest
+    labels:
+      demo.blog.service: metered
+      demo.blog.role: test-db
+    environment:
+      POSTGRES_USER: metered
+      POSTGRES_PASSWORD: metered
+      POSTGRES_DB: metered
+      POSTGRES_HOST_AUTH_METHOD: trust
+    # Throughput over durability: this database is disposable.
+    command:
+      - postgres
+      - -c
+      - unix_socket_directories=/var/run/postgresql
+      - -c
+      - unix_socket_permissions=0777
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+      - -c
+      - wal_level=minimal
+      - -c
+      - max_wal_senders=0
+      - -c
+      - archive_mode=off
+      - -c
+      - summarize_wal=off
+      - -c
+      - autovacuum=off
+      - -c
+      - timescaledb.max_background_workers=0
+      - -c
+      - random_page_cost=1.1
+    ports:
+      - "5434:5432"
+    volumes:
+      # tmpfs (RAM): never fills the Docker disk
+      - type: tmpfs
+        target: /var/lib/postgresql
+        tmpfs:
+          size: 3g
+      - timescaledb-test-pgsock:/var/run/postgresql
+    healthcheck:
+      # TCP (-h): the entrypoint's short-lived init server listens on the unix socket only,
+      # so a socket check would pass before the real server is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U metered -d metered"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  pgtest:
+    # The image comes exclusively from PGTEST_IMAGE — pinned in .env.test, overridable from the
+    # shell (environment variables win over --env-file). No hardcoded fallback: bump the tag in
+    # .env.test.
+    # IMPORTANT: pgtest pre-creates its initial clone pool at startup, so the template database
+    # must already be migrated — `pnpm test` orders it: db up → migrate (test:db:migrate) →
+    # pgtest up (test:db:up).
+    image: ${PGTEST_IMAGE:?PGTEST_IMAGE is not set — pin it in .env.test}
+    container_name: metered-pgtest
+    labels:
+      demo.blog.service: metered
+      demo.blog.role: test-pgtest
+    environment:
+      PGTEST_LISTEN_ADDR: 0.0.0.0
+      PGTEST_LISTEN_PORT: 6432
+      # talks to timescale-test through the shared unix-socket volume
+      PGTEST_PG_HOST: /var/run/postgresql
+      PGTEST_PG_PORT: 5432
+      PGTEST_PG_USER: metered
+      PGTEST_PG_DATABASE: metered
+      PGTEST_POOL_INITIAL_SIZE: 16
+      NO_COLOR: "1"
+    ports:
+      - "6432:6432"
+    volumes:
+      - timescaledb-test-pgsock:/var/run/postgresql
+    depends_on:
+      timescale-test:
+        condition: service_healthy
+
+volumes:
+  timescaledb-test-pgsock:
