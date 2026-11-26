@@ -1,0 +1,11 @@
+*
+!.gitignore
+
+!.github/
+!.github/**
+
+!synthetic-integresql/
+!synthetic-integresql/**
+
+!synthetic-pgtest/
+!synthetic-pgtest/**

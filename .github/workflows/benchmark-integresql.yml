@@ -1,0 +1,219 @@
+name: Benchmark — integreSQL (Blacksmith)
+
+on:
+  # On-demand only — dispatched from undefined-oss/pgTest via repository_dispatch, or run
+  # manually from the Actions tab. Never runs on push/PR.
+  workflow_dispatch:
+  repository_dispatch:
+    types: [benchmark]
+
+concurrency:
+  group: benchmark-integresql-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SHARDS: 3
+  HYPERFINE_VERSION: 2.0.0
+
+defaults:
+  run:
+    working-directory: synthetic-integresql
+
+jobs:
+  test:
+    name: integreSQL — tests (shard ${{ matrix.shard }}/3)
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      CI: "true"
+      VITEST_MAX_WORKERS: "75%"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: synthetic-integresql/.node-version
+          cache: pnpm
+      - name: Restore node_modules
+        id: node-modules
+        uses: actions/cache@v4
+        with:
+          path: synthetic-integresql/node_modules
+          key: node-modules-${{ runner.os }}-integresql-${{ hashFiles('synthetic-integresql/pnpm-lock.yaml', 'synthetic-integresql/pnpm-workspace.yaml', 'synthetic-integresql/.npmrc') }}
+      - if: steps.node-modules.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Benchmark timestamp & metadata
+        # every artifact of this run embeds the run's start timestamp — one stamp, identical
+        # across parallel jobs, resolved from the run itself (not the job's own clock) so
+        # downloaded copies sort and parse cleanly (e.g. DuckDB ingestion on a custom server)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          started_at=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .run_started_at)
+          echo "STAMP=$(date -u -d "$started_at" +%Y%m%dT%H%M%SZ)" >> "$GITHUB_ENV"
+          jq -n \
+            --arg timestamp "$(date -u -d "$started_at" +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg tool integresql \
+            --arg revision '${{ github.sha }}' \
+            --arg repo '${{ github.repository }}' \
+            --arg run_url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}' \
+            '{timestamp: $timestamp, tool: $tool, revision: $revision, repo: $repo, run_url: $run_url}' > meta.json
+
+      - name: Set up Docker Compose
+        run: |
+          if ! docker compose version >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y docker-compose-plugin
+          fi
+          docker --version
+          docker compose version
+
+      - name: Install hyperfine
+        run: |
+          curl -fsSL "https://github.com/sharkdp/hyperfine/releases/download/v${HYPERFINE_VERSION}/hyperfine-v${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | sudo tar xz -C /usr/local/bin --strip-components=1 "hyperfine-v${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu/hyperfine"
+          hyperfine --version
+
+      - name: Bring the stack up (untimed)
+        # the setup chain is excluded from the benchmark: both workflows measure the
+        # identical bare `pnpm vitest run` command, so the comparison reflects only the
+        # database-isolation layer, not each repo's idempotent warm-up overhead
+        run: pnpm test:db:up
+
+      - name: "Run shard (hyperfine: 1 pre-warm + 5 runs)"
+        # --warmup 1 absorbs first-run cache population; every timed run is a pure,
+        # warm `pnpm vitest run` against the already-running compose stack.
+        # One retry on failure: the suite can flake under back-to-back load (pgtest teardown
+        # race) — a real regression fails both attempts and the job stays red.
+        run: |
+          benchmark() {
+            hyperfine --shell=default --warmup 1 --runs 5 --style basic \
+              --export-json "$1" --export-markdown "${1%.json}.md" "$2" \
+              || { echo "::warning::first attempt failed — retrying"; sleep 10; hyperfine --shell=default --warmup 1 --runs 5 --style basic --export-json "$1" --export-markdown "${1%.json}.md" "$2"; }
+          }
+          benchmark hyperfine-shard-${{ matrix.shard }}.json 'pnpm vitest run --shard=${{ matrix.shard }}/${{ env.SHARDS }}'
+
+      - name: Add shard timings to the job summary
+        run: cat hyperfine-shard-${{ matrix.shard }}.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integresql-hyperfine-shard-${{ matrix.shard }}-${{ env.STAMP }}
+          path: |
+            synthetic-integresql/hyperfine-shard-${{ matrix.shard }}.json
+            synthetic-integresql/hyperfine-shard-${{ matrix.shard }}.md
+            synthetic-integresql/meta.json
+          retention-days: 30
+
+      - name: Container logs (on failure)
+        if: failure()
+        run: |
+          docker ps -a --filter label=demo.blog.service=metered
+          for c in $(docker ps -aq --filter label=demo.blog.service=metered); do
+            echo "===== $c"; docker logs "$c" 2>&1 | tail -200
+          done
+
+  full-suite:
+    name: integreSQL — full test suite
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    env:
+      CI: "true"
+      VITEST_MAX_WORKERS: "75%"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: synthetic-integresql/.node-version
+          cache: pnpm
+      - name: Restore node_modules
+        id: node-modules
+        uses: actions/cache@v4
+        with:
+          path: synthetic-integresql/node_modules
+          key: node-modules-${{ runner.os }}-integresql-${{ hashFiles('synthetic-integresql/pnpm-lock.yaml', 'synthetic-integresql/pnpm-workspace.yaml', 'synthetic-integresql/.npmrc') }}
+      - if: steps.node-modules.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Benchmark timestamp & metadata
+        # every artifact of this run embeds the run's start timestamp — one stamp, identical
+        # across parallel jobs, resolved from the run itself (not the job's own clock) so
+        # downloaded copies sort and parse cleanly (e.g. DuckDB ingestion on a custom server)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          started_at=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .run_started_at)
+          echo "STAMP=$(date -u -d "$started_at" +%Y%m%dT%H%M%SZ)" >> "$GITHUB_ENV"
+          jq -n \
+            --arg timestamp "$(date -u -d "$started_at" +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg tool integresql \
+            --arg revision '${{ github.sha }}' \
+            --arg repo '${{ github.repository }}' \
+            --arg run_url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}' \
+            '{timestamp: $timestamp, tool: $tool, revision: $revision, repo: $repo, run_url: $run_url}' > meta.json
+
+      - name: Set up Docker Compose
+        run: |
+          if ! docker compose version >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y docker-compose-plugin
+          fi
+          docker --version
+          docker compose version
+
+      - name: Install hyperfine
+        run: |
+          curl -fsSL "https://github.com/sharkdp/hyperfine/releases/download/v${HYPERFINE_VERSION}/hyperfine-v${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | sudo tar xz -C /usr/local/bin --strip-components=1 "hyperfine-v${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu/hyperfine"
+          hyperfine --version
+
+      - name: Bring the stack up (untimed)
+        # the setup chain is excluded from the benchmark: both workflows measure the
+        # identical bare `pnpm vitest run` command, so the comparison reflects only the
+        # database-isolation layer, not each repo's idempotent warm-up overhead
+        run: pnpm test:db:up
+
+      - name: "Run the full test suite (hyperfine: 1 pre-warm + 5 runs)"
+        # --warmup 1 absorbs first-run cache population; every timed run is a pure,
+        # warm `pnpm vitest run` against the already-running compose stack.
+        # One retry on failure: the suite can flake under back-to-back load — a real
+        # regression fails both attempts and the job stays red.
+        run: |
+          benchmark() {
+            hyperfine --shell=default --warmup 1 --runs 5 --style basic \
+              --export-json "$1" --export-markdown "${1%.json}.md" "$2" \
+              || { echo "::warning::first attempt failed — retrying"; sleep 10; hyperfine --shell=default --warmup 1 --runs 5 --style basic --export-json "$1" --export-markdown "${1%.json}.md" "$2"; }
+          }
+          benchmark hyperfine-full-suite.json 'pnpm vitest run'
+
+      - name: Add full-suite timings to the job summary
+        run: cat hyperfine-full-suite.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integresql-hyperfine-full-suite-${{ env.STAMP }}
+          path: |
+            synthetic-integresql/hyperfine-full-suite.json
+            synthetic-integresql/hyperfine-full-suite.md
+            synthetic-integresql/meta.json
+          retention-days: 30
+
+      - name: Container logs (on failure)
+        if: failure()
+        run: |
+          docker ps -a --filter label=demo.blog.service=metered
+          for c in $(docker ps -aq --filter label=demo.blog.service=metered); do
+            echo "===== $c"; docker logs "$c" 2>&1 | tail -200
+          done

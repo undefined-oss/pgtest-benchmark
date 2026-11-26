@@ -1,0 +1,464 @@
+name: Benchmark — pgTest (Blacksmith)
+
+on:
+  # On-demand only — dispatched from undefined-oss/pgTest via repository_dispatch (carrying
+  # the three pgtest images to benchmark), or run manually from the Actions tab, where all
+  # three image tags are required inputs. Never runs on push/PR.
+  workflow_dispatch:
+    inputs:
+      pgtest_image:
+        description: "pgtest image tag of the commit being tested (bare tag or full image ref)"
+        required: true
+      pgtest_release:
+        description: "pgtest image tag of the last release (bare tag or full image ref)"
+        required: true
+      pgtest_main:
+        description: "pgtest image tag of main (bare tag or full image ref)"
+        required: true
+  repository_dispatch:
+    types: [benchmark]
+
+concurrency:
+  group: benchmark-pgtest-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SHARDS: 3
+  HYPERFINE_VERSION: 2.0.0
+
+defaults:
+  run:
+    working-directory: synthetic-pgtest
+
+jobs:
+  resolve:
+    name: pgTest — resolve images
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    env:
+      PR_IMAGE_IN: ${{ github.event.client_payload.pgtest_image || inputs.pgtest_image }}
+      RELEASE_IN: ${{ github.event.client_payload.pgtest_release || inputs.pgtest_release }}
+      MAIN_IN: ${{ github.event.client_payload.pgtest_main || inputs.pgtest_main }}
+    outputs:
+      release_image: ${{ steps.images.outputs.release_image }}
+      release_label: ${{ steps.images.outputs.release_label }}
+      main_image: ${{ steps.images.outputs.main_image }}
+      main_label: ${{ steps.images.outputs.main_label }}
+      pr_image: ${{ steps.images.outputs.pr_image }}
+      pr_label: ${{ steps.images.outputs.pr_label }}
+      pr_number: ${{ steps.images.outputs.pr_number }}
+      pr_ref: ${{ steps.images.outputs.pr_ref }}
+      batch_id: ${{ steps.images.outputs.batch_id }}
+    steps:
+      - name: Resolve the three pgtest images
+        id: images
+        run: |
+          set -euo pipefail
+
+          # all three pgtest images are always required — no defaults, no auto-resolution
+          if [ -z "$PR_IMAGE_IN" ]; then
+            echo "::error::pgtest_image is required (dispatch payload or workflow input)"
+            exit 1
+          fi
+          if [ -z "$RELEASE_IN" ]; then
+            echo "::error::pgtest_release is required (dispatch payload or workflow input)"
+            exit 1
+          fi
+          if [ -z "$MAIN_IN" ]; then
+            echo "::error::pgtest_main is required (dispatch payload or workflow input)"
+            exit 1
+          fi
+
+          # accept either a bare tag or a full image reference
+          image_for() {
+            case "$1" in
+              */*) echo "$1" ;;
+              *)   echo "ghcr.io/undefined-oss/pgtest:$1" ;;
+            esac
+          }
+          tag_of() { printf '%s\n' "${1##*:}"; }
+          short_of() {
+            local tag
+            tag=$(tag_of "$1")
+            case "$tag" in
+              nightly-sha-*) printf '%.12s' "${tag#nightly-sha-}" ;;
+              *)             printf '%s' "$tag" ;;
+            esac
+          }
+
+          pr_number="${{ github.event.client_payload.pr_number }}"
+          pr_ref="${{ github.event.client_payload.pgtest_ref }}"
+
+          pr_label="pgTest (@$(short_of "$PR_IMAGE_IN"))"
+          [ -n "$pr_ref" ] && pr_label="pgTest (@$(printf '%.12s' "$pr_ref"))"
+
+          {
+            echo "release_image=$(image_for "$RELEASE_IN")"
+            echo "release_label=PgTest $(tag_of "$RELEASE_IN")"
+            echo "main_image=$(image_for "$MAIN_IN")"
+            echo "main_label=pgTest (main @$(short_of "$MAIN_IN"))"
+            echo "pr_image=$(image_for "$PR_IMAGE_IN")"
+            echo "pr_label=${pr_label}"
+            echo "pr_number=${pr_number}"
+            echo "pr_ref=${pr_ref}"
+            echo "batch_id=${{ github.event.client_payload.batch_id }}"
+          } >> "$GITHUB_OUTPUT"
+
+  test:
+    name: pgTest (${{ matrix.variant }}) — tests (shard ${{ matrix.shard }}/3)
+    needs: resolve
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [release, main, pr]
+        shard: [1, 2, 3]
+    env:
+      CI: "true"
+      VITEST_MAX_WORKERS: "75%"
+      VARIANT_IMAGE: ${{ needs.resolve.outputs[format('{0}_image', matrix.variant)] }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: synthetic-pgtest/.node-version
+          cache: pnpm
+      - name: Restore node_modules
+        id: node-modules
+        uses: actions/cache@v4
+        with:
+          path: synthetic-pgtest/node_modules
+          key: node-modules-${{ runner.os }}-pgtest-${{ hashFiles('synthetic-pgtest/pnpm-lock.yaml', 'synthetic-pgtest/pnpm-workspace.yaml', 'synthetic-pgtest/.npmrc') }}
+      - if: steps.node-modules.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Benchmark timestamp & metadata
+        # every artifact of this run embeds the run's start timestamp — one stamp, identical
+        # across parallel jobs, resolved from the run itself (not the job's own clock) so
+        # downloaded copies sort and parse cleanly (e.g. DuckDB ingestion on a custom server)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          started_at=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .run_started_at)
+          echo "STAMP=$(date -u -d "$started_at" +%Y%m%dT%H%M%SZ)" >> "$GITHUB_ENV"
+          jq -n \
+            --arg timestamp "$(date -u -d "$started_at" +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg tool pgtest \
+            --arg variant '${{ matrix.variant }}' \
+            --arg image "$VARIANT_IMAGE" \
+            --arg revision '${{ github.sha }}' \
+            --arg repo '${{ github.repository }}' \
+            --arg run_url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}' \
+            '{timestamp: $timestamp, tool: $tool, variant: $variant, image: $image, revision: $revision, repo: $repo, run_url: $run_url}' > meta.json
+
+      - name: Apply pgtest image override
+        run: |
+          sed -i "s|^PGTEST_IMAGE=.*|PGTEST_IMAGE=${VARIANT_IMAGE}|" .env.test
+          echo "benchmarking ${{ matrix.variant }}: ${VARIANT_IMAGE}"
+
+      - name: Set up Docker Compose
+        run: |
+          if ! docker compose version >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y docker-compose-plugin
+          fi
+          docker --version
+          docker compose version
+
+      - name: Install hyperfine
+        run: |
+          curl -fsSL "https://github.com/sharkdp/hyperfine/releases/download/v${HYPERFINE_VERSION}/hyperfine-v${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | sudo tar xz -C /usr/local/bin --strip-components=1 "hyperfine-v${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu/hyperfine"
+          hyperfine --version
+
+      - name: Bring the stack up (untimed)
+        # db up → migrate → pgtest up with the variant image; excluded from the benchmark —
+        # both workflows measure the identical bare `pnpm vitest run` command, so the
+        # comparison reflects only the database-isolation layer. pgtest pre-creates its
+        # clone pool at startup, so the template must already be migrated (test:setup orders it)
+        run: pnpm test:setup
+
+      - name: "Run shard (hyperfine: 1 pre-warm + 5 runs)"
+        # --warmup 1 absorbs first-run cache population; every timed run is a pure,
+        # warm `pnpm vitest run` against the already-running compose stack.
+        # One retry on failure: the suite can flake under back-to-back load (pgtest teardown
+        # race) — a real regression fails both attempts and the job stays red.
+        run: |
+          benchmark() {
+            hyperfine --shell=default --warmup 1 --runs 5 --style basic \
+              --export-json "$1" --export-markdown "${1%.json}.md" "$2" \
+              || { echo "::warning::first attempt failed — retrying"; sleep 10; hyperfine --shell=default --warmup 1 --runs 5 --style basic --export-json "$1" --export-markdown "${1%.json}.md" "$2"; }
+          }
+          benchmark hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}.json 'pnpm vitest run --shard=${{ matrix.shard }}/${{ env.SHARDS }}'
+
+      - name: Add shard timings to the job summary
+        run: cat hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pgtest-hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}-${{ env.STAMP }}
+          path: |
+            synthetic-pgtest/hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}.json
+            synthetic-pgtest/hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}.md
+            synthetic-pgtest/meta.json
+          retention-days: 30
+
+      - name: Container logs (on failure)
+        if: failure()
+        run: |
+          docker ps -a --filter label=demo.blog.service=metered
+          for c in $(docker ps -aq --filter label=demo.blog.service=metered); do
+            echo "===== $c"; docker logs "$c" 2>&1 | tail -200
+          done
+
+  full-suite:
+    name: pgTest (${{ matrix.variant }}) — full test suite
+    needs: resolve
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [release, main, pr]
+    env:
+      CI: "true"
+      VITEST_MAX_WORKERS: "75%"
+      VARIANT_IMAGE: ${{ needs.resolve.outputs[format('{0}_image', matrix.variant)] }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: synthetic-pgtest/.node-version
+          cache: pnpm
+      - name: Restore node_modules
+        id: node-modules
+        uses: actions/cache@v4
+        with:
+          path: synthetic-pgtest/node_modules
+          key: node-modules-${{ runner.os }}-pgtest-${{ hashFiles('synthetic-pgtest/pnpm-lock.yaml', 'synthetic-pgtest/pnpm-workspace.yaml', 'synthetic-pgtest/.npmrc') }}
+      - if: steps.node-modules.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Benchmark timestamp & metadata
+        # every artifact of this run embeds the run's start timestamp — one stamp, identical
+        # across parallel jobs, resolved from the run itself (not the job's own clock) so
+        # downloaded copies sort and parse cleanly (e.g. DuckDB ingestion on a custom server)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          started_at=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .run_started_at)
+          echo "STAMP=$(date -u -d "$started_at" +%Y%m%dT%H%M%SZ)" >> "$GITHUB_ENV"
+          jq -n \
+            --arg timestamp "$(date -u -d "$started_at" +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg tool pgtest \
+            --arg variant '${{ matrix.variant }}' \
+            --arg image "$VARIANT_IMAGE" \
+            --arg revision '${{ github.sha }}' \
+            --arg repo '${{ github.repository }}' \
+            --arg run_url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}' \
+            '{timestamp: $timestamp, tool: $tool, variant: $variant, image: $image, revision: $revision, repo: $repo, run_url: $run_url}' > meta.json
+
+      - name: Apply pgtest image override
+        run: |
+          sed -i "s|^PGTEST_IMAGE=.*|PGTEST_IMAGE=${VARIANT_IMAGE}|" .env.test
+          echo "benchmarking ${{ matrix.variant }}: ${VARIANT_IMAGE}"
+
+      - name: Set up Docker Compose
+        run: |
+          if ! docker compose version >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y docker-compose-plugin
+          fi
+          docker --version
+          docker compose version
+
+      - name: Install hyperfine
+        run: |
+          curl -fsSL "https://github.com/sharkdp/hyperfine/releases/download/v${HYPERFINE_VERSION}/hyperfine-v${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | sudo tar xz -C /usr/local/bin --strip-components=1 "hyperfine-v${HYPERFINE_VERSION}-x86_64-unknown-linux-gnu/hyperfine"
+          hyperfine --version
+
+      - name: Bring the stack up (untimed)
+        # db up → migrate → pgtest up with the variant image; excluded from the benchmark —
+        # both workflows measure the identical bare `pnpm vitest run` command, so the
+        # comparison reflects only the database-isolation layer
+        run: pnpm test:setup
+
+      - name: "Run the full test suite (hyperfine: 1 pre-warm + 5 runs)"
+        # --warmup 1 absorbs first-run cache population; every timed run is a pure,
+        # warm `pnpm vitest run` against the already-running compose stack.
+        # One retry on failure: the suite can flake under back-to-back load — a real
+        # regression fails both attempts and the job stays red.
+        run: |
+          benchmark() {
+            hyperfine --shell=default --warmup 1 --runs 5 --style basic \
+              --export-json "$1" --export-markdown "${1%.json}.md" "$2" \
+              || { echo "::warning::first attempt failed — retrying"; sleep 10; hyperfine --shell=default --warmup 1 --runs 5 --style basic --export-json "$1" --export-markdown "${1%.json}.md" "$2"; }
+          }
+          benchmark hyperfine-${{ matrix.variant }}-full-suite.json 'pnpm vitest run'
+
+      - name: Add full-suite timings to the job summary
+        run: cat hyperfine-${{ matrix.variant }}-full-suite.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pgtest-hyperfine-${{ matrix.variant }}-full-suite-${{ env.STAMP }}
+          path: |
+            synthetic-pgtest/hyperfine-${{ matrix.variant }}-full-suite.json
+            synthetic-pgtest/hyperfine-${{ matrix.variant }}-full-suite.md
+            synthetic-pgtest/meta.json
+          retention-days: 30
+
+      - name: Container logs (on failure)
+        if: failure()
+        run: |
+          docker ps -a --filter label=demo.blog.service=metered
+          for c in $(docker ps -aq --filter label=demo.blog.service=metered); do
+            echo "===== $c"; docker logs "$c" 2>&1 | tail -200
+          done
+
+  report:
+    name: pgTest — publish comparison to the PR
+    needs: [resolve, test, full-suite]
+    # Only repository_dispatch runs carry a PR to comment on (client_payload from
+    # undefined-oss/pgTest); manual workflow_dispatch runs skip publishing.
+    if: always() && github.event_name == 'repository_dispatch' && github.event.client_payload.pr_number
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+      BATCH_ID: ${{ needs.resolve.outputs.batch_id }}
+      PR_IMAGE: ${{ needs.resolve.outputs.pr_image }}
+      RELEASE_IMAGE: ${{ needs.resolve.outputs.release_image }}
+      MAIN_IMAGE: ${{ needs.resolve.outputs.main_image }}
+      RELEASE_LABEL: ${{ needs.resolve.outputs.release_label }}
+      MAIN_LABEL: ${{ needs.resolve.outputs.main_label }}
+      PR_LABEL: ${{ needs.resolve.outputs.pr_label }}
+      PGTEST_REF: ${{ needs.resolve.outputs.pr_ref }}
+      RUNNER: "Blacksmith `blacksmith-4vcpu-ubuntu-2404`"
+      REPO_SLUG: ${{ github.repository }}
+      REVISION: ${{ github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Collect pgtest hyperfine results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pgtest-hyperfine-*
+          merge-multiple: true
+          path: synthetic-pgtest/results
+
+      - name: Collect integreSQL results from the sibling run
+        # the IntegreSQL baseline is produced by benchmark-integresql.yml, triggered by the
+        # same repository_dispatch — find its run (same commit, same event, closest in time),
+        # wait for it, then download its hyperfine artifacts
+        run: |
+          set -euo pipefail
+          mine=$(gh api "repos/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at)
+          sibling=$(gh run list --workflow benchmark-integresql.yml --limit 30 \
+            --json databaseId,createdAt,event,headSha \
+            | jq -r --arg rev "$REVISION" --arg mine "$mine" \
+              '[.[] | select(.event == "repository_dispatch" and .headSha == $rev)]
+               | sort_by(((.createdAt | fromdateiso8601) - ($mine | fromdateiso8601)) | fabs)
+               | .[0].databaseId // empty')
+
+          if [ -z "$sibling" ]; then
+            echo "no IntegreSQL run found for this dispatch — the column will show —"
+            exit 0
+          fi
+
+          echo "waiting for IntegreSQL run ${sibling}…"
+          gh run watch "$sibling" --exit-status > /dev/null 2>&1 || true
+          # artifact names carry the sibling run's timestamp — resolve them dynamically
+          names=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${sibling}/artifacts?per_page=100" \
+            --jq '.artifacts[].name' | grep '^integresql-hyperfine-' || true)
+          for name in $names; do
+            gh run download "$sibling" -n "$name" -D integresql-results
+          done
+          ls integresql-results
+
+      - name: Format and render the comment
+        # the comment's prose lives in .github/templates/benchmark-comment.md; this step
+        # only builds the results table and substitutes the %placeholders%. The action's
+        # own template variables cover just %NOW% (wall clock) and its find/replace maps
+        # one pattern to one replacement line — neither can carry this run's payload
+        # (dispatch metadata + hyperfine stats) or the multiline table.
+        run: |
+          run_started=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .run_started_at)
+          export RUN_TIMESTAMP="$(date -u -d "$run_started" +%Y-%m-%dT%H:%M:%SZ)"
+          python3 - <<'PY'
+          import json, os
+
+          suites = ["shard-1", "shard-2", "shard-3", "full-suite"]
+          labels = {"shard-1": "shard 1/3", "shard-2": "shard 2/3", "shard-3": "shard 3/3", "full-suite": "full suite"}
+
+          def load(path):
+              if not os.path.exists(path):
+                  return None
+              # hyperfine ≥ 2.0 JSON schema: results[].summary.<metric>.{mean, stddev, min, max}
+              return json.load(open(path))["results"][0]["summary"]["time_wall_clock"]
+
+          def cell(result):
+              if result is None:
+                  return "—"
+              return f"{result['mean']:.2f} ± {result['stddev']:.2f} s"
+
+          columns = [
+              ("IntegreSQL", [load(f"integresql-results/hyperfine-{s}.json") for s in suites]),
+              (os.environ["RELEASE_LABEL"], [load(f"results/hyperfine-release-{s}.json") for s in suites]),
+              (os.environ["MAIN_LABEL"], [load(f"results/hyperfine-main-{s}.json") for s in suites]),
+              (os.environ["PR_LABEL"], [load(f"results/hyperfine-pr-{s}.json") for s in suites]),
+          ]
+
+          lines = ["| suite | " + " | ".join(header for header, _ in columns) + " |"]
+          lines.append("| --- " * len(columns) + "| --- |")
+          for index, suite in enumerate(suites):
+              cells = " | ".join(cell(rows[index]) for _, rows in columns)
+              lines.append(f"| {labels[suite]} | {cells} |")
+
+          template_path = os.path.join(os.environ["GITHUB_WORKSPACE"], ".github/templates/benchmark-comment.md")
+          with open(template_path) as f:
+              comment = f.read()
+
+          replacements = {
+              "%RUN_TIMESTAMP%": os.environ["RUN_TIMESTAMP"],
+              "%RELEASE_IMAGE%": os.environ["RELEASE_IMAGE"],
+              "%MAIN_IMAGE%": os.environ["MAIN_IMAGE"],
+              "%PR_IMAGE%": os.environ["PR_IMAGE"],
+              "%PR_NUMBER%": os.environ["PR_NUMBER"],
+              "%PGTEST_REF%": os.environ.get("PGTEST_REF") or "—",
+              "%REPO_SLUG%": os.environ["REPO_SLUG"],
+              "%REVISION_SHORT%": os.environ["REVISION"][:12],
+              "%RUNNER%": os.environ["RUNNER"],
+              "%RUN_URL%": os.environ["RUN_URL"],
+              "%RESULTS_TABLE%": "\n".join(lines),
+          }
+          for key, value in replacements.items():
+              comment = comment.replace(key, value)
+
+          with open("comment.md", "w") as f:
+              f.write(comment)
+          PY
+
+      - name: Publish the comparison as a comment on the triggering PR
+        uses: mshick/add-pr-comment@v3.12.0
+        with:
+          repo-owner: undefined-oss
+          repo-name: pgTest
+          issue: ${{ env.PR_NUMBER }}
+          message-path: synthetic-pgtest/comment.md
+          # sticky comment keyed by the dispatch batch: re-dispatching the same batch
+          # updates the existing comment in place instead of stacking duplicates
+          # (the action embeds its own hidden marker per message id)
+          message-id: benchmark-${{ env.BATCH_ID }}
+          repo-token: ${{ secrets.BENCHMARK_COMMENT_TOKEN }}
