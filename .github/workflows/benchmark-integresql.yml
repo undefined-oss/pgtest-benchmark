@@ -11,6 +11,10 @@ concurrency:
   group: benchmark-integresql-${{ github.ref }}
   cancel-in-progress: true
 
+# least privilege — GITHUB_TOKEN gets nothing by default; jobs that query the
+# Actions API (gh api …/actions/runs/…) declare `actions: read` themselves
+permissions: {}
+
 env:
   SHARDS: 3
   HYPERFINE_VERSION: 2.0.0
@@ -24,6 +28,9 @@ jobs:
     name: integreSQL — tests (shard ${{ matrix.shard }}/3)
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
+    # gh api queries the run's start timestamp
+    permissions:
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -32,17 +39,19 @@ jobs:
       CI: "true"
       VITEST_MAX_WORKERS: "75%"
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
         with:
           version: 11.21.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version-file: synthetic-integresql/.node-version
           cache: pnpm
       - name: Restore node_modules
         id: node-modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: synthetic-integresql/node_modules
           key: node-modules-${{ runner.os }}-integresql-${{ hashFiles('synthetic-integresql/pnpm-lock.yaml', 'synthetic-integresql/pnpm-workspace.yaml', 'synthetic-integresql/.npmrc') }}
@@ -103,7 +112,7 @@ jobs:
       - name: Add shard timings to the job summary
         run: cat hyperfine-shard-${{ matrix.shard }}.md >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: integresql-hyperfine-shard-${{ matrix.shard }}-${{ env.STAMP }}
@@ -125,21 +134,26 @@ jobs:
     name: integreSQL — full test suite
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
+    # gh api queries the run's start timestamp
+    permissions:
+      actions: read
     env:
       CI: "true"
       VITEST_MAX_WORKERS: "75%"
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
         with:
           version: 11.21.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version-file: synthetic-integresql/.node-version
           cache: pnpm
       - name: Restore node_modules
         id: node-modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: synthetic-integresql/node_modules
           key: node-modules-${{ runner.os }}-integresql-${{ hashFiles('synthetic-integresql/pnpm-lock.yaml', 'synthetic-integresql/pnpm-workspace.yaml', 'synthetic-integresql/.npmrc') }}
@@ -200,7 +214,7 @@ jobs:
       - name: Add full-suite timings to the job summary
         run: cat hyperfine-full-suite.md >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: integresql-hyperfine-full-suite-${{ env.STAMP }}

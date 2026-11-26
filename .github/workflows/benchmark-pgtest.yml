@@ -22,6 +22,12 @@ concurrency:
   group: benchmark-pgtest-${{ github.ref }}
   cancel-in-progress: true
 
+# least privilege — GITHUB_TOKEN gets nothing by default; jobs that query the
+# Actions API (gh api …, gh run list/watch/download) declare `actions: read`
+# themselves. The PR comment is posted with BENCHMARK_COMMENT_TOKEN, not
+# GITHUB_TOKEN, so no pull-requests write access is needed here.
+permissions: {}
+
 env:
   SHARDS: 3
   HYPERFINE_VERSION: 2.0.0
@@ -39,6 +45,11 @@ jobs:
       PR_IMAGE_IN: ${{ github.event.client_payload.pgtest_image || inputs.pgtest_image }}
       RELEASE_IN: ${{ github.event.client_payload.pgtest_release || inputs.pgtest_release }}
       MAIN_IN: ${{ github.event.client_payload.pgtest_main || inputs.pgtest_main }}
+      # client_payload fields are attacker-influenceable (repository_dispatch) — they
+      # must never be interpolated directly into the script, only read via env vars
+      PR_NUMBER_IN: ${{ github.event.client_payload.pr_number }}
+      PR_REF_IN: ${{ github.event.client_payload.pgtest_ref }}
+      BATCH_ID_IN: ${{ github.event.client_payload.batch_id }}
     outputs:
       release_image: ${{ steps.images.outputs.release_image }}
       release_label: ${{ steps.images.outputs.release_label }}
@@ -86,8 +97,8 @@ jobs:
             esac
           }
 
-          pr_number="${{ github.event.client_payload.pr_number }}"
-          pr_ref="${{ github.event.client_payload.pgtest_ref }}"
+          pr_number="$PR_NUMBER_IN"
+          pr_ref="$PR_REF_IN"
 
           pr_label="pgTest (@$(short_of "$PR_IMAGE_IN"))"
           [ -n "$pr_ref" ] && pr_label="pgTest (@$(printf '%.12s' "$pr_ref"))"
@@ -101,7 +112,7 @@ jobs:
             echo "pr_label=${pr_label}"
             echo "pr_number=${pr_number}"
             echo "pr_ref=${pr_ref}"
-            echo "batch_id=${{ github.event.client_payload.batch_id }}"
+            echo "batch_id=${BATCH_ID_IN}"
           } >> "$GITHUB_OUTPUT"
 
   test:
@@ -109,6 +120,9 @@ jobs:
     needs: resolve
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
+    # gh api queries the run's start timestamp
+    permissions:
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -119,17 +133,19 @@ jobs:
       VITEST_MAX_WORKERS: "75%"
       VARIANT_IMAGE: ${{ needs.resolve.outputs[format('{0}_image', matrix.variant)] }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
         with:
           version: 11.21.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version-file: synthetic-pgtest/.node-version
           cache: pnpm
       - name: Restore node_modules
         id: node-modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: synthetic-pgtest/node_modules
           key: node-modules-${{ runner.os }}-pgtest-${{ hashFiles('synthetic-pgtest/pnpm-lock.yaml', 'synthetic-pgtest/pnpm-workspace.yaml', 'synthetic-pgtest/.npmrc') }}
@@ -198,7 +214,7 @@ jobs:
       - name: Add shard timings to the job summary
         run: cat hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}.md >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: pgtest-hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}-${{ env.STAMP }}
@@ -221,6 +237,9 @@ jobs:
     needs: resolve
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
+    # gh api queries the run's start timestamp
+    permissions:
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -230,17 +249,19 @@ jobs:
       VITEST_MAX_WORKERS: "75%"
       VARIANT_IMAGE: ${{ needs.resolve.outputs[format('{0}_image', matrix.variant)] }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
         with:
           version: 11.21.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.1.0
         with:
           node-version-file: synthetic-pgtest/.node-version
           cache: pnpm
       - name: Restore node_modules
         id: node-modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: synthetic-pgtest/node_modules
           key: node-modules-${{ runner.os }}-pgtest-${{ hashFiles('synthetic-pgtest/pnpm-lock.yaml', 'synthetic-pgtest/pnpm-workspace.yaml', 'synthetic-pgtest/.npmrc') }}
@@ -308,7 +329,7 @@ jobs:
       - name: Add full-suite timings to the job summary
         run: cat hyperfine-${{ matrix.variant }}-full-suite.md >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: pgtest-hyperfine-${{ matrix.variant }}-full-suite-${{ env.STAMP }}
@@ -334,6 +355,11 @@ jobs:
     if: always() && github.event_name == 'repository_dispatch' && github.event.client_payload.pr_number
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
+    # gh run list/watch/download + gh api artifact queries on this repo's runs;
+    # contents: read for the checkout that fetches the comment template
+    permissions:
+      actions: read
+      contents: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
@@ -351,8 +377,15 @@ jobs:
       REVISION: ${{ github.sha }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
+      - name: Check out the comment template
+        # the "Format and render the comment" step reads
+        # .github/templates/benchmark-comment.md from the workspace
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Collect pgtest hyperfine results
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: pgtest-hyperfine-*
           merge-multiple: true
