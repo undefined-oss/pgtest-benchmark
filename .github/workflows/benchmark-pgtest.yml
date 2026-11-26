@@ -430,6 +430,9 @@ jobs:
         uses: actions/download-artifact@v8.0.2
         with:
           run-id: ${{ steps.sibling.outputs.id }}
+          # cross-run downloads are ignored unless github-token is set explicitly
+          # (the default github.token is fine — this job has actions: read)
+          github-token: ${{ github.token }}
           pattern: integresql-hyperfine-*
           merge-multiple: true
           path: synthetic-pgtest/integresql-results
