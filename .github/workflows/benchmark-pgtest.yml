@@ -398,10 +398,11 @@ jobs:
           merge-multiple: true
           path: synthetic-pgtest/results
 
-      - name: Collect integreSQL results from the sibling run
+      - name: Resolve and wait for the sibling IntegreSQL run
+        id: sibling
         # the IntegreSQL baseline is produced by benchmark-integresql.yml, triggered by the
-        # same repository_dispatch — find its run (same commit, same event, closest in time),
-        # wait for it, then download its hyperfine artifacts
+        # same repository_dispatch — find its run (same commit, same event, closest in
+        # time) and wait for it; if none is found the IntegreSQL column will show —
         run: |
           set -euo pipefail
           mine=$(gh api "repos/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at)
@@ -419,19 +420,19 @@ jobs:
 
           echo "waiting for IntegreSQL run ${sibling}…"
           gh run watch "$sibling" --exit-status > /dev/null 2>&1 || true
-          # artifact names carry the sibling run's timestamp — resolve them dynamically
-          names=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${sibling}/artifacts?per_page=100" \
-            --jq '.artifacts[].name' | grep '^integresql-hyperfine-' || true)
-          # the sibling can fail before uploading anything — publish the comment with
-          # an empty IntegreSQL column (—) rather than failing this job
-          if [ -z "$names" ]; then
-            echo "::warning::IntegreSQL run ${sibling} produced no artifacts — the column will show —"
-          else
-            for name in $names; do
-              gh run download "$sibling" -n "$name" -D integresql-results
-            done
-            ls integresql-results
-          fi
+          echo "id=${sibling}" >> "$GITHUB_OUTPUT"
+
+      - name: Collect integreSQL results from the sibling run
+        # artifact names carry the sibling run's timestamp — match by pattern and merge.
+        # Every artifact embeds its own copy of meta.json; merge-multiple tolerates the
+        # duplicates, whereas `gh run download -D <same-dir>` refuses to overwrite.
+        if: steps.sibling.outputs.id != ''
+        uses: actions/download-artifact@v8.0.2
+        with:
+          run-id: ${{ steps.sibling.outputs.id }}
+          pattern: integresql-hyperfine-*
+          merge-multiple: true
+          path: synthetic-pgtest/integresql-results
 
       - name: Format and render the comment
         # the comment's prose lives in .github/templates/benchmark-comment.md; this step
