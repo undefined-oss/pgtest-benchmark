@@ -49,6 +49,7 @@ jobs:
         with:
           node-version-file: synthetic-integresql/.node-version
           cache: pnpm
+          cache-dependency-path: synthetic-integresql/pnpm-lock.yaml
       - name: Restore node_modules
         id: node-modules
         uses: actions/cache@v6.1.0
@@ -151,6 +152,7 @@ jobs:
         with:
           node-version-file: synthetic-integresql/.node-version
           cache: pnpm
+          cache-dependency-path: synthetic-integresql/pnpm-lock.yaml
       - name: Restore node_modules
         id: node-modules
         uses: actions/cache@v6.1.0

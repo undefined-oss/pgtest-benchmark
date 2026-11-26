@@ -41,6 +41,11 @@ jobs:
     name: pgTest — resolve images
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
+    # no checkout in this job — the workflow-level working-directory default
+    # (synthetic-pgtest) doesn't exist here, so run from the workspace root
+    defaults:
+      run:
+        working-directory: .
     env:
       PR_IMAGE_IN: ${{ github.event.client_payload.pgtest_image || inputs.pgtest_image }}
       RELEASE_IN: ${{ github.event.client_payload.pgtest_release || inputs.pgtest_release }}
@@ -143,6 +148,7 @@ jobs:
         with:
           node-version-file: synthetic-pgtest/.node-version
           cache: pnpm
+          cache-dependency-path: synthetic-pgtest/pnpm-lock.yaml
       - name: Restore node_modules
         id: node-modules
         uses: actions/cache@v6.1.0
@@ -259,6 +265,7 @@ jobs:
         with:
           node-version-file: synthetic-pgtest/.node-version
           cache: pnpm
+          cache-dependency-path: synthetic-pgtest/pnpm-lock.yaml
       - name: Restore node_modules
         id: node-modules
         uses: actions/cache@v6.1.0
@@ -415,10 +422,16 @@ jobs:
           # artifact names carry the sibling run's timestamp — resolve them dynamically
           names=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${sibling}/artifacts?per_page=100" \
             --jq '.artifacts[].name' | grep '^integresql-hyperfine-' || true)
-          for name in $names; do
-            gh run download "$sibling" -n "$name" -D integresql-results
-          done
-          ls integresql-results
+          # the sibling can fail before uploading anything — publish the comment with
+          # an empty IntegreSQL column (—) rather than failing this job
+          if [ -z "$names" ]; then
+            echo "::warning::IntegreSQL run ${sibling} produced no artifacts — the column will show —"
+          else
+            for name in $names; do
+              gh run download "$sibling" -n "$name" -D integresql-results
+            done
+            ls integresql-results
+          fi
 
       - name: Format and render the comment
         # the comment's prose lives in .github/templates/benchmark-comment.md; this step
