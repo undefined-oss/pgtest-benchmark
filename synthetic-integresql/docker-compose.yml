@@ -1,0 +1,79 @@
+# vitest stack, started by the `test` script via `nub run test:db:up`
+services:
+  timescale-test:
+    image: timescale/timescaledb:2.29.2-pg18
+    container_name: metered-timescale-test
+    labels:
+      demo.blog.service: metered
+      demo.blog.role: test-db
+    environment:
+      POSTGRES_USER: metered
+      POSTGRES_PASSWORD: metered
+      POSTGRES_DB: metered
+    # Throughput over durability: this database is disposable.
+    command:
+      - postgres
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+      - -c
+      - wal_level=minimal
+      - -c
+      - max_wal_senders=0
+      - -c
+      - archive_mode=off
+      - -c
+      - summarize_wal=off
+      - -c
+      - autovacuum=off
+      - -c
+      - timescaledb.max_background_workers=0
+      - -c
+      - random_page_cost=1.1
+    ports:
+      - "5433:5432"
+    volumes:
+      # tmpfs (RAM): never fills the Docker disk
+      - type: tmpfs
+        target: /var/lib/postgresql
+        tmpfs:
+          size: 3g
+      - timescaledb-test-pgsock:/var/run/postgresql
+    healthcheck:
+      # TCP (-h): the entrypoint's short-lived init server listens on the unix socket only,
+      # so a socket check would pass before the real server is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U metered -d metered"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  integresql:
+    image: ghcr.io/allaboutapps/integresql:v1.1.0
+    container_name: metered-integresql
+    labels:
+      demo.blog.service: metered
+      demo.blog.role: test-integresql
+    environment:
+      INTEGRESQL_PORT: 5000
+      INTEGRESQL_TEST_INITIAL_POOL_SIZE: 16
+      INTEGRESQL_TEST_MAX_POOL_SIZE: 96
+      # talks to timescale-test through the shared unix-socket volume
+      PGHOST: /var/run/postgresql
+      PGPORT: 5432
+      PGUSER: metered
+      PGPASSWORD: metered
+      PGDATABASE: metered
+    # not 5000: macOS ControlCenter/AirPlay listens there
+    ports:
+      - "5050:5000"
+    volumes:
+      - timescaledb-test-pgsock:/var/run/postgresql
+    depends_on:
+      timescale-test:
+        condition: service_healthy
+
+volumes:
+  timescaledb-test-pgsock:
