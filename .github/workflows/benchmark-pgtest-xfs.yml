@@ -195,9 +195,11 @@ jobs:
       - name: Set up a loop-mounted XFS volume (reflink)
         # same idea as the boringSQL pg-branch-recipes CI setup (level2-zfs): build a
         # clone-capable filesystem on a sparse file on the runner and put PGDATA on it.
-        # XFS reflink has shipped in the mainline kernel since 4.9 (Blacksmith's 6.6.x
-        # carries no zfs.ko) and speaks the same FICLONE ioctl behind
-        # file_copy_method = clone (synthetic-cow-pgtest/postgresql.conf).
+        # XFS reflink instead of ZFS: Blacksmith microVMs run custom/upstream kernels
+        # (verified: no zfs.ko in 6.6.141), and zfs-dkms would need matching headers
+        # for that kernel plus a from-source module compile on every ephemeral job.
+        # XFS reflink is in mainline since 4.9 and speaks the same FICLONE ioctl
+        # behind file_copy_method = clone (synthetic-cow-pgtest/postgresql.conf).
         run: |
           sudo apt-get update -q
           sudo apt-get install -y xfsprogs
@@ -346,9 +348,11 @@ jobs:
       - name: Set up a loop-mounted XFS volume (reflink)
         # same idea as the boringSQL pg-branch-recipes CI setup (level2-zfs): build a
         # clone-capable filesystem on a sparse file on the runner and put PGDATA on it.
-        # XFS reflink has shipped in the mainline kernel since 4.9 (Blacksmith's 6.6.x
-        # carries no zfs.ko) and speaks the same FICLONE ioctl behind
-        # file_copy_method = clone (synthetic-cow-pgtest/postgresql.conf).
+        # XFS reflink instead of ZFS: Blacksmith microVMs run custom/upstream kernels
+        # (verified: no zfs.ko in 6.6.141), and zfs-dkms would need matching headers
+        # for that kernel plus a from-source module compile on every ephemeral job.
+        # XFS reflink is in mainline since 4.9 and speaks the same FICLONE ioctl
+        # behind file_copy_method = clone (synthetic-cow-pgtest/postgresql.conf).
         run: |
           sudo apt-get update -q
           sudo apt-get install -y xfsprogs
