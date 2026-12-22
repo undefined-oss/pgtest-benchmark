@@ -1,4 +1,4 @@
-name: Benchmark — pgTest COW/ZFS (Blacksmith)
+name: Benchmark — pgTest COW/XFS (Blacksmith)
 
 on:
   # On-demand only — dispatched from undefined-oss/pgTest via repository_dispatch (carrying
@@ -19,7 +19,7 @@ on:
     types: [benchmark]
 
 concurrency:
-  group: benchmark-pgtest-zfs-${{ github.ref }}
+  group: benchmark-pgtest-xfs-${{ github.ref }}
   cancel-in-progress: true
 
 # least privilege — GITHUB_TOKEN gets nothing by default; jobs that query the
@@ -121,7 +121,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   test:
-    name: pgTest COW/ZFS (${{ matrix.variant }}) — tests (shard ${{ matrix.shard }}/3)
+    name: pgTest COW/XFS (${{ matrix.variant }}) — tests (shard ${{ matrix.shard }}/3)
     needs: resolve
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
@@ -170,7 +170,7 @@ jobs:
           echo "STAMP=$(date -u -d "$started_at" +%Y%m%dT%H%M%SZ)" >> "$GITHUB_ENV"
           jq -n \
             --arg timestamp "$(date -u -d "$started_at" +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg tool pgtest-zfs \
+            --arg tool pgtest-xfs \
             --arg variant '${{ matrix.variant }}' \
             --arg image "$VARIANT_IMAGE" \
             --arg revision '${{ github.sha }}' \
@@ -192,27 +192,22 @@ jobs:
           docker --version
           docker compose version
 
-      - name: Set up a file-backed ZFS pool
-        # mirrors the boringSQL pg-branch-recipes CI setup (level2-zfs/ci-branch.yaml):
-        # a pool on a sparse file on the runner, a pgdata dataset on it (bind-mounted
-        # into the container via docker-compose.zfs.yml), and ZFS block cloning turned
-        # on — the reflink machinery behind file_copy_method = clone
-        # (synthetic-cow-pgtest/postgresql.conf).
+      - name: Set up a loop-mounted XFS volume (reflink)
+        # same idea as the boringSQL pg-branch-recipes CI setup (level2-zfs): build a
+        # clone-capable filesystem on a sparse file on the runner and put PGDATA on it.
+        # XFS reflink has shipped in the mainline kernel since 4.9 (Blacksmith's 6.6.x
+        # carries no zfs.ko) and speaks the same FICLONE ioctl behind
+        # file_copy_method = clone (synthetic-cow-pgtest/postgresql.conf).
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y zfsutils-linux
-          if ! sudo modprobe zfs; then
-            echo "::error::the zfs kernel module is unavailable on this runner image — COW cloning needs it"
-            exit 1
-          fi
-          sudo truncate -s 20G /zfs.img
-          sudo zpool create -f tank /zfs.img
-          sudo zfs set recordsize=8K tank
-          # FILE_COPY clones (file_copy_method = clone) need block cloning — off by
-          # default in Ubuntu 24.04's ZFS 2.2.x
-          echo 1 | sudo tee /sys/module/zfs/parameters/zfs_bclone_enabled
-          sudo zfs create tank/pgdata
-          sudo zpool status tank
+          sudo apt-get install -y xfsprogs
+          sudo truncate -s 20G /cowfs.img
+          sudo mkfs.xfs -f -m reflink=1 /cowfs.img
+          sudo mkdir -p /mnt/pgdata-cow
+          sudo mount -o loop /cowfs.img /mnt/pgdata-cow
+          xfs_info /mnt/pgdata-cow | grep -q 'reflink=1' \
+            || { echo "::error::XFS volume is not reflink-capable"; exit 1; }
+          df -h /mnt/pgdata-cow
 
       - name: Install hyperfine
         run: |
@@ -225,22 +220,21 @@ jobs:
         # the measured command is the same bare `pnpm vitest run` as the sibling workflows,
         # so the comparison reflects only the database-isolation layer. pgtest pre-creates
         # its clone pool at startup, so the template must already be migrated (test:setup
-        # orders it). COMPOSE_FILE layers the ZFS overlay (tank/pgdata over /var/lib/postgresql).
+        # orders it). COMPOSE_FILE layers the XFS overlay (pgdata-cow over /var/lib/postgresql).
         env:
-          COMPOSE_FILE: docker-compose.yml:docker-compose.zfs.yml
+          COMPOSE_FILE: docker-compose.yml:docker-compose.xfs.yml
         run: pnpm test:setup
 
       - name: Verify the COW setup
         # fail fast before burning 30 minutes of benchmarking: a silent fallback to
-        # byte-for-byte copies (missing module parameter, wrong config include, non-CoW
-        # filesystem under PGDATA) would make every number below meaningless
+        # byte-for-byte copies (wrong config include, non-CoW filesystem under PGDATA)
+        # would make every number below meaningless
         run: |
           set -euo pipefail
-          echo "zfs_bclone_enabled: $(cat /sys/module/zfs/parameters/zfs_bclone_enabled)"
           method=$(docker exec metered-timescale-pgtest psql -U metered -d metered -tAc 'SHOW file_copy_method;')
           echo "file_copy_method: ${method}"
           [ "$method" = "clone" ] || { echo "::error::file_copy_method is '${method}', expected clone"; exit 1; }
-          # prove a FILE_COPY clone really works on the pool (template0 is never in use)
+          # prove a FILE_COPY clone really works on the reflink volume (template0 is never in use)
           docker exec metered-timescale-pgtest psql -U metered -d metered -c 'CREATE DATABASE _cow_probe STRATEGY file_copy TEMPLATE template0;'
           docker exec metered-timescale-pgtest psql -U metered -d metered -c 'DROP DATABASE _cow_probe;'
 
@@ -263,7 +257,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: pgtest-zfs-hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}-${{ env.STAMP }}
+          name: pgtest-xfs-hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}-${{ env.STAMP }}
           path: |
             synthetic-cow-pgtest/hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}.json
             synthetic-cow-pgtest/hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}.md
@@ -279,7 +273,7 @@ jobs:
           done
 
   full-suite:
-    name: pgTest COW/ZFS (${{ matrix.variant }}) — full test suite
+    name: pgTest COW/XFS (${{ matrix.variant }}) — full test suite
     needs: resolve
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
@@ -327,7 +321,7 @@ jobs:
           echo "STAMP=$(date -u -d "$started_at" +%Y%m%dT%H%M%SZ)" >> "$GITHUB_ENV"
           jq -n \
             --arg timestamp "$(date -u -d "$started_at" +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg tool pgtest-zfs \
+            --arg tool pgtest-xfs \
             --arg variant '${{ matrix.variant }}' \
             --arg image "$VARIANT_IMAGE" \
             --arg revision '${{ github.sha }}' \
@@ -349,27 +343,22 @@ jobs:
           docker --version
           docker compose version
 
-      - name: Set up a file-backed ZFS pool
-        # mirrors the boringSQL pg-branch-recipes CI setup (level2-zfs/ci-branch.yaml):
-        # a pool on a sparse file on the runner, a pgdata dataset on it (bind-mounted
-        # into the container via docker-compose.zfs.yml), and ZFS block cloning turned
-        # on — the reflink machinery behind file_copy_method = clone
-        # (synthetic-cow-pgtest/postgresql.conf).
+      - name: Set up a loop-mounted XFS volume (reflink)
+        # same idea as the boringSQL pg-branch-recipes CI setup (level2-zfs): build a
+        # clone-capable filesystem on a sparse file on the runner and put PGDATA on it.
+        # XFS reflink has shipped in the mainline kernel since 4.9 (Blacksmith's 6.6.x
+        # carries no zfs.ko) and speaks the same FICLONE ioctl behind
+        # file_copy_method = clone (synthetic-cow-pgtest/postgresql.conf).
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y zfsutils-linux
-          if ! sudo modprobe zfs; then
-            echo "::error::the zfs kernel module is unavailable on this runner image — COW cloning needs it"
-            exit 1
-          fi
-          sudo truncate -s 20G /zfs.img
-          sudo zpool create -f tank /zfs.img
-          sudo zfs set recordsize=8K tank
-          # FILE_COPY clones (file_copy_method = clone) need block cloning — off by
-          # default in Ubuntu 24.04's ZFS 2.2.x
-          echo 1 | sudo tee /sys/module/zfs/parameters/zfs_bclone_enabled
-          sudo zfs create tank/pgdata
-          sudo zpool status tank
+          sudo apt-get install -y xfsprogs
+          sudo truncate -s 20G /cowfs.img
+          sudo mkfs.xfs -f -m reflink=1 /cowfs.img
+          sudo mkdir -p /mnt/pgdata-cow
+          sudo mount -o loop /cowfs.img /mnt/pgdata-cow
+          xfs_info /mnt/pgdata-cow | grep -q 'reflink=1' \
+            || { echo "::error::XFS volume is not reflink-capable"; exit 1; }
+          df -h /mnt/pgdata-cow
 
       - name: Install hyperfine
         run: |
@@ -381,22 +370,21 @@ jobs:
         # db up → migrate → pgtest up with the variant image; excluded from the benchmark —
         # the measured command is the same bare `pnpm vitest run` as the sibling workflows,
         # so the comparison reflects only the database-isolation layer. COMPOSE_FILE layers
-        # the ZFS overlay (tank/pgdata over /var/lib/postgresql).
+        # the XFS overlay (pgdata-cow over /var/lib/postgresql).
         env:
-          COMPOSE_FILE: docker-compose.yml:docker-compose.zfs.yml
+          COMPOSE_FILE: docker-compose.yml:docker-compose.xfs.yml
         run: pnpm test:setup
 
       - name: Verify the COW setup
         # fail fast before burning 30 minutes of benchmarking: a silent fallback to
-        # byte-for-byte copies (missing module parameter, wrong config include, non-CoW
-        # filesystem under PGDATA) would make every number below meaningless
+        # byte-for-byte copies (wrong config include, non-CoW filesystem under PGDATA)
+        # would make every number below meaningless
         run: |
           set -euo pipefail
-          echo "zfs_bclone_enabled: $(cat /sys/module/zfs/parameters/zfs_bclone_enabled)"
           method=$(docker exec metered-timescale-pgtest psql -U metered -d metered -tAc 'SHOW file_copy_method;')
           echo "file_copy_method: ${method}"
           [ "$method" = "clone" ] || { echo "::error::file_copy_method is '${method}', expected clone"; exit 1; }
-          # prove a FILE_COPY clone really works on the pool (template0 is never in use)
+          # prove a FILE_COPY clone really works on the reflink volume (template0 is never in use)
           docker exec metered-timescale-pgtest psql -U metered -d metered -c 'CREATE DATABASE _cow_probe STRATEGY file_copy TEMPLATE template0;'
           docker exec metered-timescale-pgtest psql -U metered -d metered -c 'DROP DATABASE _cow_probe;'
 
@@ -419,7 +407,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: pgtest-zfs-hyperfine-${{ matrix.variant }}-full-suite-${{ env.STAMP }}
+          name: pgtest-xfs-hyperfine-${{ matrix.variant }}-full-suite-${{ env.STAMP }}
           path: |
             synthetic-cow-pgtest/hyperfine-${{ matrix.variant }}-full-suite.json
             synthetic-cow-pgtest/hyperfine-${{ matrix.variant }}-full-suite.md
@@ -435,7 +423,7 @@ jobs:
           done
 
   report:
-    name: pgTest COW/ZFS — publish comparison to the PR
+    name: pgTest COW/XFS — publish comparison to the PR
     needs: [resolve, test, full-suite]
     # Only repository_dispatch runs carry a PR to comment on (client_payload from
     # undefined-oss/pgTest); manual workflow_dispatch runs skip publishing.
@@ -459,22 +447,22 @@ jobs:
       MAIN_LABEL: ${{ needs.resolve.outputs.main_label }}
       PR_LABEL: ${{ needs.resolve.outputs.pr_label }}
       PGTEST_REF: ${{ needs.resolve.outputs.pr_ref }}
-      RUNNER: "Blacksmith `blacksmith-4vcpu-ubuntu-2404` · PGDATA on a file-backed ZFS pool (`zfs_bclone_enabled=1`, `recordsize=8K`), `file_copy_method = clone`"
+      RUNNER: "Blacksmith `blacksmith-4vcpu-ubuntu-2404` · PGDATA on a loop-mounted XFS volume (`reflink=1`), `file_copy_method = clone`"
       REPO_SLUG: ${{ github.repository }}
       REVISION: ${{ github.sha }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Check out the comment template
         # the "Format and render the comment" step reads
-        # .github/templates/benchmark-comment-zfs.md from the workspace
+        # .github/templates/benchmark-comment-xfs.md from the workspace
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Collect pgtest COW/ZFS hyperfine results
+      - name: Collect pgtest COW/XFS hyperfine results
         uses: actions/download-artifact@v8.0.2
         with:
-          pattern: pgtest-zfs-hyperfine-*
+          pattern: pgtest-xfs-hyperfine-*
           merge-multiple: true
           path: synthetic-cow-pgtest/results
 
@@ -518,7 +506,7 @@ jobs:
           path: synthetic-cow-pgtest/integresql-results
 
       - name: Format and render the comment
-        # the comment's prose lives in .github/templates/benchmark-comment-zfs.md; this step
+        # the comment's prose lives in .github/templates/benchmark-comment-xfs.md; this step
         # only builds the results table and substitutes the %placeholders%. The action's
         # own template variables cover just %NOW% (wall clock) and its find/replace maps
         # one pattern to one replacement line — neither can carry this run's payload
@@ -556,7 +544,7 @@ jobs:
               cells = " | ".join(cell(rows[index]) for _, rows in columns)
               lines.append(f"| {labels[suite]} | {cells} |")
 
-          template_path = os.path.join(os.environ["GITHUB_WORKSPACE"], ".github/templates/benchmark-comment-zfs.md")
+          template_path = os.path.join(os.environ["GITHUB_WORKSPACE"], ".github/templates/benchmark-comment-xfs.md")
           with open(template_path) as f:
               comment = f.read()
 
@@ -587,8 +575,8 @@ jobs:
           repo-name: pgTest
           issue: ${{ env.PR_NUMBER }}
           message-path: synthetic-cow-pgtest/comment.md
-          # sticky comment keyed by the dispatch batch, zfs-scoped: distinct from the
+          # sticky comment keyed by the dispatch batch, xfs-scoped: distinct from the
           # plain-pgtest workflow's marker so the two comments coexist on the same PR
           # instead of overwriting each other
-          message-id: benchmark-zfs-${{ env.BATCH_ID }}
+          message-id: benchmark-xfs-${{ env.BATCH_ID }}
           repo-token: ${{ secrets.BENCHMARK_COMMENT_TOKEN }}
