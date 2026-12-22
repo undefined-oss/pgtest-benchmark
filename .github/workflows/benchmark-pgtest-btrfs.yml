@@ -229,15 +229,16 @@ jobs:
       - name: Verify the COW setup
         # fail fast before burning 30 minutes of benchmarking: a silent fallback to
         # byte-for-byte copies (wrong config include, non-CoW filesystem under PGDATA)
-        # would make every number below meaningless
+        # would make every number below meaningless. Only the always-open `postgres`
+        # database is touched — pgTest restricts new connections to the template
+        # (`metered`) once it owns it; the probe clones template0, which is never in use.
         run: |
           set -euo pipefail
-          method=$(docker exec metered-timescale-pgtest psql -U metered -d metered -tAc 'SHOW file_copy_method;')
+          method=$(docker exec metered-timescale-pgtest psql -U metered -d postgres -tAc 'SHOW file_copy_method;')
           echo "file_copy_method: ${method}"
           [ "$method" = "clone" ] || { echo "::error::file_copy_method is '${method}', expected clone"; exit 1; }
-          # prove a FILE_COPY clone really works on the reflink volume (template0 is never in use)
-          docker exec metered-timescale-pgtest psql -U metered -d metered -c 'CREATE DATABASE _cow_probe STRATEGY file_copy TEMPLATE template0;'
-          docker exec metered-timescale-pgtest psql -U metered -d metered -c 'DROP DATABASE _cow_probe;'
+          docker exec metered-timescale-pgtest psql -U metered -d postgres -c 'CREATE DATABASE _cow_probe STRATEGY file_copy TEMPLATE template0;'
+          docker exec metered-timescale-pgtest psql -U metered -d postgres -c 'DROP DATABASE _cow_probe;'
 
       - name: "Run shard (hyperfine: 1 pre-warm + 5 runs)"
         # --warmup 1 absorbs first-run cache population; every timed run is a pure,
@@ -380,15 +381,16 @@ jobs:
       - name: Verify the COW setup
         # fail fast before burning 30 minutes of benchmarking: a silent fallback to
         # byte-for-byte copies (wrong config include, non-CoW filesystem under PGDATA)
-        # would make every number below meaningless
+        # would make every number below meaningless. Only the always-open `postgres`
+        # database is touched — pgTest restricts new connections to the template
+        # (`metered`) once it owns it; the probe clones template0, which is never in use.
         run: |
           set -euo pipefail
-          method=$(docker exec metered-timescale-pgtest psql -U metered -d metered -tAc 'SHOW file_copy_method;')
+          method=$(docker exec metered-timescale-pgtest psql -U metered -d postgres -tAc 'SHOW file_copy_method;')
           echo "file_copy_method: ${method}"
           [ "$method" = "clone" ] || { echo "::error::file_copy_method is '${method}', expected clone"; exit 1; }
-          # prove a FILE_COPY clone really works on the reflink volume (template0 is never in use)
-          docker exec metered-timescale-pgtest psql -U metered -d metered -c 'CREATE DATABASE _cow_probe STRATEGY file_copy TEMPLATE template0;'
-          docker exec metered-timescale-pgtest psql -U metered -d metered -c 'DROP DATABASE _cow_probe;'
+          docker exec metered-timescale-pgtest psql -U metered -d postgres -c 'CREATE DATABASE _cow_probe STRATEGY file_copy TEMPLATE template0;'
+          docker exec metered-timescale-pgtest psql -U metered -d postgres -c 'DROP DATABASE _cow_probe;'
 
       - name: "Run the full test suite (hyperfine: 1 pre-warm + 5 runs)"
         # --warmup 1 absorbs first-run cache population; every timed run is a pure,
