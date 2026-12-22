@@ -9,6 +9,3 @@
 
 !synthetic-pgtest/
 !synthetic-pgtest/**
-
-!synthetic-cow-pgtest/
-!synthetic-cow-pgtest/**
