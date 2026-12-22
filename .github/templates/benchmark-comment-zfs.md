@@ -1,4 +1,4 @@
-## 📊 Benchmark results — IntegreSQL vs PgTest (COW/XFS)
+## 📊 Benchmark results — IntegreSQL vs PgTest (COW/ZFS)
 
 - **run timestamp**: `%RUN_TIMESTAMP%`
 - **pgTest last release**: `%RELEASE_IMAGE%`

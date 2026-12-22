@@ -1,0 +1,14 @@
+# Overlay for docker-compose.yml, used only by the COW/ZFS benchmark workflow
+# (.github/workflows/benchmark-pgtest-zfs.yml). That workflow's setup step builds a
+# file-backed ZFS pool (tank) on a GitHub-hosted runner — the only place in this setup
+# where the zfs kernel module exists, since Blacksmith's microVM kernel ships neither
+# zfs nor xfs (see runner-fs-diagnostics.yml; the btrfs workflow covers Blacksmith).
+# This overlay bind-mounts the tank/pgdata dataset over /var/lib/postgresql so PGDATA —
+# and every CREATE DATABASE ... STRATEGY=file_copy clone pgtest makes from it — lands
+# on ZFS block cloning (FICLONE).
+#
+# Use: COMPOSE_FILE=docker-compose.yml:docker-compose.zfs.yml
+services:
+  timescale-test:
+    volumes:
+      - /tank/pgdata:/var/lib/postgresql

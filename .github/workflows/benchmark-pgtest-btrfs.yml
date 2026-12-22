@@ -1,4 +1,4 @@
-name: Benchmark — pgTest COW/XFS (Blacksmith)
+name: Benchmark — pgTest COW/Btrfs (Blacksmith)
 
 on:
   # On-demand only — dispatched from undefined-oss/pgTest via repository_dispatch (carrying
@@ -19,7 +19,7 @@ on:
     types: [benchmark]
 
 concurrency:
-  group: benchmark-pgtest-xfs-${{ github.ref }}
+  group: benchmark-pgtest-btrfs-${{ github.ref }}
   cancel-in-progress: true
 
 # least privilege — GITHUB_TOKEN gets nothing by default; jobs that query the
@@ -121,7 +121,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   test:
-    name: pgTest COW/XFS (${{ matrix.variant }}) — tests (shard ${{ matrix.shard }}/3)
+    name: pgTest COW/Btrfs (${{ matrix.variant }}) — tests (shard ${{ matrix.shard }}/3)
     needs: resolve
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
@@ -170,7 +170,7 @@ jobs:
           echo "STAMP=$(date -u -d "$started_at" +%Y%m%dT%H%M%SZ)" >> "$GITHUB_ENV"
           jq -n \
             --arg timestamp "$(date -u -d "$started_at" +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg tool pgtest-xfs \
+            --arg tool pgtest-btrfs \
             --arg variant '${{ matrix.variant }}' \
             --arg image "$VARIANT_IMAGE" \
             --arg revision '${{ github.sha }}' \
@@ -192,23 +192,22 @@ jobs:
           docker --version
           docker compose version
 
-      - name: Set up a loop-mounted XFS volume (reflink)
+      - name: Set up a loop-mounted Btrfs volume (CoW)
         # same idea as the boringSQL pg-branch-recipes CI setup (level2-zfs): build a
         # clone-capable filesystem on a sparse file on the runner and put PGDATA on it.
-        # XFS reflink instead of ZFS: Blacksmith microVMs run custom/upstream kernels
-        # (verified: no zfs.ko in 6.6.141), and zfs-dkms would need matching headers
-        # for that kernel plus a from-source module compile on every ephemeral job.
-        # XFS reflink is in mainline since 4.9 and speaks the same FICLONE ioctl
-        # behind file_copy_method = clone (synthetic-cow-pgtest/postgresql.conf).
+        # Btrfs, because the Blacksmith microVM kernel (6.6.141, everything built-in)
+        # ships neither zfs.ko nor xfs — the runner-fs-diagnostics probe found
+        # CONFIG_BTRFS_FS=y as the only reflink-capable option. Btrfs is CoW by design,
+        # so FICLONE — the ioctl behind file_copy_method = clone
+        # (synthetic-cow-pgtest/postgresql.conf) — needs no mkfs flags. Trade-off:
+        # CoW applies to every write, an overhead the timed runs will carry.
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y xfsprogs
+          sudo apt-get install -y btrfs-progs
           sudo truncate -s 20G /cowfs.img
-          sudo mkfs.xfs -f -m reflink=1 /cowfs.img
+          sudo mkfs.btrfs -f /cowfs.img
           sudo mkdir -p /mnt/pgdata-cow
           sudo mount -o loop /cowfs.img /mnt/pgdata-cow
-          xfs_info /mnt/pgdata-cow | grep -q 'reflink=1' \
-            || { echo "::error::XFS volume is not reflink-capable"; exit 1; }
           df -h /mnt/pgdata-cow
 
       - name: Install hyperfine
@@ -222,9 +221,9 @@ jobs:
         # the measured command is the same bare `pnpm vitest run` as the sibling workflows,
         # so the comparison reflects only the database-isolation layer. pgtest pre-creates
         # its clone pool at startup, so the template must already be migrated (test:setup
-        # orders it). COMPOSE_FILE layers the XFS overlay (pgdata-cow over /var/lib/postgresql).
+        # orders it). COMPOSE_FILE layers the Btrfs overlay (pgdata-cow over /var/lib/postgresql).
         env:
-          COMPOSE_FILE: docker-compose.yml:docker-compose.xfs.yml
+          COMPOSE_FILE: docker-compose.yml:docker-compose.btrfs.yml
         run: pnpm test:setup
 
       - name: Verify the COW setup
@@ -259,7 +258,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: pgtest-xfs-hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}-${{ env.STAMP }}
+          name: pgtest-btrfs-hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}-${{ env.STAMP }}
           path: |
             synthetic-cow-pgtest/hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}.json
             synthetic-cow-pgtest/hyperfine-${{ matrix.variant }}-shard-${{ matrix.shard }}.md
@@ -275,7 +274,7 @@ jobs:
           done
 
   full-suite:
-    name: pgTest COW/XFS (${{ matrix.variant }}) — full test suite
+    name: pgTest COW/Btrfs (${{ matrix.variant }}) — full test suite
     needs: resolve
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
@@ -323,7 +322,7 @@ jobs:
           echo "STAMP=$(date -u -d "$started_at" +%Y%m%dT%H%M%SZ)" >> "$GITHUB_ENV"
           jq -n \
             --arg timestamp "$(date -u -d "$started_at" +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg tool pgtest-xfs \
+            --arg tool pgtest-btrfs \
             --arg variant '${{ matrix.variant }}' \
             --arg image "$VARIANT_IMAGE" \
             --arg revision '${{ github.sha }}' \
@@ -345,23 +344,22 @@ jobs:
           docker --version
           docker compose version
 
-      - name: Set up a loop-mounted XFS volume (reflink)
+      - name: Set up a loop-mounted Btrfs volume (CoW)
         # same idea as the boringSQL pg-branch-recipes CI setup (level2-zfs): build a
         # clone-capable filesystem on a sparse file on the runner and put PGDATA on it.
-        # XFS reflink instead of ZFS: Blacksmith microVMs run custom/upstream kernels
-        # (verified: no zfs.ko in 6.6.141), and zfs-dkms would need matching headers
-        # for that kernel plus a from-source module compile on every ephemeral job.
-        # XFS reflink is in mainline since 4.9 and speaks the same FICLONE ioctl
-        # behind file_copy_method = clone (synthetic-cow-pgtest/postgresql.conf).
+        # Btrfs, because the Blacksmith microVM kernel (6.6.141, everything built-in)
+        # ships neither zfs.ko nor xfs — the runner-fs-diagnostics probe found
+        # CONFIG_BTRFS_FS=y as the only reflink-capable option. Btrfs is CoW by design,
+        # so FICLONE — the ioctl behind file_copy_method = clone
+        # (synthetic-cow-pgtest/postgresql.conf) — needs no mkfs flags. Trade-off:
+        # CoW applies to every write, an overhead the timed runs will carry.
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y xfsprogs
+          sudo apt-get install -y btrfs-progs
           sudo truncate -s 20G /cowfs.img
-          sudo mkfs.xfs -f -m reflink=1 /cowfs.img
+          sudo mkfs.btrfs -f /cowfs.img
           sudo mkdir -p /mnt/pgdata-cow
           sudo mount -o loop /cowfs.img /mnt/pgdata-cow
-          xfs_info /mnt/pgdata-cow | grep -q 'reflink=1' \
-            || { echo "::error::XFS volume is not reflink-capable"; exit 1; }
           df -h /mnt/pgdata-cow
 
       - name: Install hyperfine
@@ -374,9 +372,9 @@ jobs:
         # db up → migrate → pgtest up with the variant image; excluded from the benchmark —
         # the measured command is the same bare `pnpm vitest run` as the sibling workflows,
         # so the comparison reflects only the database-isolation layer. COMPOSE_FILE layers
-        # the XFS overlay (pgdata-cow over /var/lib/postgresql).
+        # the Btrfs overlay (pgdata-cow over /var/lib/postgresql).
         env:
-          COMPOSE_FILE: docker-compose.yml:docker-compose.xfs.yml
+          COMPOSE_FILE: docker-compose.yml:docker-compose.btrfs.yml
         run: pnpm test:setup
 
       - name: Verify the COW setup
@@ -411,7 +409,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: pgtest-xfs-hyperfine-${{ matrix.variant }}-full-suite-${{ env.STAMP }}
+          name: pgtest-btrfs-hyperfine-${{ matrix.variant }}-full-suite-${{ env.STAMP }}
           path: |
             synthetic-cow-pgtest/hyperfine-${{ matrix.variant }}-full-suite.json
             synthetic-cow-pgtest/hyperfine-${{ matrix.variant }}-full-suite.md
@@ -427,7 +425,7 @@ jobs:
           done
 
   report:
-    name: pgTest COW/XFS — publish comparison to the PR
+    name: pgTest COW/Btrfs — publish comparison to the PR
     needs: [resolve, test, full-suite]
     # Only repository_dispatch runs carry a PR to comment on (client_payload from
     # undefined-oss/pgTest); manual workflow_dispatch runs skip publishing.
@@ -451,22 +449,22 @@ jobs:
       MAIN_LABEL: ${{ needs.resolve.outputs.main_label }}
       PR_LABEL: ${{ needs.resolve.outputs.pr_label }}
       PGTEST_REF: ${{ needs.resolve.outputs.pr_ref }}
-      RUNNER: "Blacksmith `blacksmith-4vcpu-ubuntu-2404` · PGDATA on a loop-mounted XFS volume (`reflink=1`), `file_copy_method = clone`"
+      RUNNER: "Blacksmith `blacksmith-4vcpu-ubuntu-2404` · PGDATA on a loop-mounted Btrfs volume (the only reflink-capable fs in this kernel), `file_copy_method = clone`"
       REPO_SLUG: ${{ github.repository }}
       REVISION: ${{ github.sha }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Check out the comment template
         # the "Format and render the comment" step reads
-        # .github/templates/benchmark-comment-xfs.md from the workspace
+        # .github/templates/benchmark-comment-btrfs.md from the workspace
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Collect pgtest COW/XFS hyperfine results
+      - name: Collect pgtest COW/Btrfs hyperfine results
         uses: actions/download-artifact@v8.0.2
         with:
-          pattern: pgtest-xfs-hyperfine-*
+          pattern: pgtest-btrfs-hyperfine-*
           merge-multiple: true
           path: synthetic-cow-pgtest/results
 
@@ -510,7 +508,7 @@ jobs:
           path: synthetic-cow-pgtest/integresql-results
 
       - name: Format and render the comment
-        # the comment's prose lives in .github/templates/benchmark-comment-xfs.md; this step
+        # the comment's prose lives in .github/templates/benchmark-comment-btrfs.md; this step
         # only builds the results table and substitutes the %placeholders%. The action's
         # own template variables cover just %NOW% (wall clock) and its find/replace maps
         # one pattern to one replacement line — neither can carry this run's payload
@@ -548,7 +546,7 @@ jobs:
               cells = " | ".join(cell(rows[index]) for _, rows in columns)
               lines.append(f"| {labels[suite]} | {cells} |")
 
-          template_path = os.path.join(os.environ["GITHUB_WORKSPACE"], ".github/templates/benchmark-comment-xfs.md")
+          template_path = os.path.join(os.environ["GITHUB_WORKSPACE"], ".github/templates/benchmark-comment-btrfs.md")
           with open(template_path) as f:
               comment = f.read()
 
@@ -579,8 +577,8 @@ jobs:
           repo-name: pgTest
           issue: ${{ env.PR_NUMBER }}
           message-path: synthetic-cow-pgtest/comment.md
-          # sticky comment keyed by the dispatch batch, xfs-scoped: distinct from the
+          # sticky comment keyed by the dispatch batch, btrfs-scoped: distinct from the
           # plain-pgtest workflow's marker so the two comments coexist on the same PR
           # instead of overwriting each other
-          message-id: benchmark-xfs-${{ env.BATCH_ID }}
+          message-id: benchmark-btrfs-${{ env.BATCH_ID }}
           repo-token: ${{ secrets.BENCHMARK_COMMENT_TOKEN }}

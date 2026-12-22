@@ -21,6 +21,8 @@ jobs:
       - name: Kernel, filesystems, and reflink smoke tests
         run: |
           set -uo pipefail
+          # this is a diagnostics tool: keep going so every result is reported
+          set +e
 
           echo "=== uname ==="
           uname -a
@@ -50,12 +52,12 @@ jobs:
 
           echo
           echo "=== reflink smoke tests ==="
-          # XFS: what the COW benchmark wants
+          # XFS
           sudo truncate -s 1G /tmp/probe.img
           sudo mkfs.xfs -f -m reflink=1 /tmp/probe.img >/dev/null 2>&1
           if sudo mount -o loop /tmp/probe.img /mnt 2>/dev/null; then
-            dd if=/dev/urandom of=/mnt/reflink-src bs=1M count=8 status=none
-            if cp --reflink=always /mnt/reflink-src /mnt/reflink-dst 2>/dev/null; then
+            sudo dd if=/dev/urandom of=/mnt/reflink-src bs=1M count=8 status=none
+            if sudo cp --reflink=always /mnt/reflink-src /mnt/reflink-dst 2>/dev/null; then
               echo "XFS: mount OK, FICLONE OK"
             else
               echo "XFS: mount OK, FICLONE FAILED"
@@ -65,11 +67,11 @@ jobs:
             echo "XFS: MOUNT FAILED (kernel has no xfs)"
           fi
 
-          # Btrfs: the fallback — CoW on everything, but FICLONE-capable
+          # Btrfs
           sudo mkfs.btrfs -f /tmp/probe.img >/dev/null 2>&1
           if sudo mount -o loop /tmp/probe.img /mnt 2>/dev/null; then
-            dd if=/dev/urandom of=/mnt/reflink-src bs=1M count=8 status=none
-            if cp --reflink=always /mnt/reflink-src /mnt/reflink-dst 2>/dev/null; then
+            sudo dd if=/dev/urandom of=/mnt/reflink-src bs=1M count=8 status=none
+            if sudo cp --reflink=always /mnt/reflink-src /mnt/reflink-dst 2>/dev/null; then
               echo "BTRFS: mount OK, FICLONE OK"
             else
               echo "BTRFS: mount OK, FICLONE FAILED"
