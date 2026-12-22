@@ -1,0 +1,505 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "7f04196f-98aa-4dbf-aac3-af033e33beae",
+  "prevIds": [
+    "7d4adedb-1aaf-40be-b025-0c1a61562b5a"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "billing_plans"
+      ],
+      "writes": [
+        "s|tbl|public.billing_plans",
+        "n|tbl|public.billing_plans",
+        "e|tbl|public.billing_plans",
+        "n|rel|public.billing_plans",
+        "n|type|public.billing_plans",
+        "n|rel|public.billing_plans_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "customer_statuses"
+      ],
+      "writes": [
+        "s|tbl|public.customer_statuses",
+        "n|tbl|public.customer_statuses",
+        "e|tbl|public.customer_statuses",
+        "n|rel|public.customer_statuses",
+        "n|type|public.customer_statuses",
+        "n|rel|public.customer_statuses_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "customer_types"
+      ],
+      "writes": [
+        "s|tbl|public.customer_types",
+        "n|tbl|public.customer_types",
+        "e|tbl|public.customer_types",
+        "n|rel|public.customer_types",
+        "n|type|public.customer_types",
+        "n|rel|public.customer_types_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "customers",
+        "type"
+      ],
+      "writes": [
+        "s|colprop|public.customers.type.type",
+        "s|colprop|public.customers.type.default"
+      ],
+      "reads": [
+        "n|tbl|public.customers",
+        "n|sch|public",
+        "n|col|public.customers.type"
+      ],
+      "sqlHash": "cba2240e657bf6ef"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "customers",
+        "status"
+      ],
+      "writes": [
+        "s|colprop|public.customers.status.type",
+        "s|colprop|public.customers.status.default"
+      ],
+      "reads": [
+        "n|tbl|public.customers",
+        "n|sch|public",
+        "n|col|public.customers.status"
+      ],
+      "sqlHash": "1d68701ee5de2195"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "billing_profiles",
+        "plan"
+      ],
+      "writes": [
+        "s|colprop|public.billing_profiles.plan.type",
+        "s|colprop|public.billing_profiles.plan.default"
+      ],
+      "reads": [
+        "n|tbl|public.billing_profiles",
+        "n|sch|public",
+        "n|col|public.billing_profiles.plan"
+      ],
+      "sqlHash": "4259f630af9a56bf"
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "customers"
+      ],
+      "writes": [
+        "s|fk|public.customers.customers_type_customer_types_code_fkey",
+        "n|fk|public.customers.customers_type_customer_types_code_fkey",
+        "e|fk|public.customers.customers_type_customer_types_code_fkey",
+        "n|con|public.customers.customers_type_customer_types_code_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.customers",
+        "n|sch|public",
+        "n|tbl|public.customer_types",
+        "n|sch|public",
+        "n|col|public.customers.type",
+        "n|col|public.customer_types.code",
+        "e|uniqueness|public.customer_types.code"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "customers"
+      ],
+      "writes": [
+        "s|fk|public.customers.customers_status_customer_statuses_code_fkey",
+        "n|fk|public.customers.customers_status_customer_statuses_code_fkey",
+        "e|fk|public.customers.customers_status_customer_statuses_code_fkey",
+        "n|con|public.customers.customers_status_customer_statuses_code_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.customers",
+        "n|sch|public",
+        "n|tbl|public.customer_statuses",
+        "n|sch|public",
+        "n|col|public.customers.status",
+        "n|col|public.customer_statuses.code",
+        "e|uniqueness|public.customer_statuses.code"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "billing_profiles"
+      ],
+      "writes": [
+        "s|fk|public.billing_profiles.billing_profiles_plan_billing_plans_code_fkey",
+        "n|fk|public.billing_profiles.billing_profiles_plan_billing_plans_code_fkey",
+        "e|fk|public.billing_profiles.billing_profiles_plan_billing_plans_code_fkey",
+        "n|con|public.billing_profiles.billing_profiles_plan_billing_plans_code_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.billing_profiles",
+        "n|sch|public",
+        "n|tbl|public.billing_plans",
+        "n|sch|public",
+        "n|col|public.billing_profiles.plan",
+        "n|col|public.billing_plans.code",
+        "e|uniqueness|public.billing_plans.code"
+      ]
+    },
+    {
+      "statementType": "drop_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "customer_status"
+      ],
+      "writes": [
+        "s|enum|public.customer_status",
+        "n|enum|public.customer_status",
+        "e|enum|public.customer_status",
+        "n|type|public.customer_status"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "customer_type"
+      ],
+      "writes": [
+        "s|enum|public.customer_type",
+        "n|enum|public.customer_type",
+        "e|enum|public.customer_type",
+        "n|type|public.customer_type"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "billing_plan"
+      ],
+      "writes": [
+        "s|enum|public.billing_plan",
+        "n|enum|public.billing_plan",
+        "e|enum|public.billing_plan",
+        "n|type|public.billing_plan"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "billing_plans",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "customer_statuses",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "customer_types",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "billing_plans",
+        "name": "code",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "billing_plans",
+        "name": "label",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "customer_statuses",
+        "name": "code",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "customer_statuses",
+        "name": "label",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "customer_types",
+        "name": "code",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "customer_types",
+        "name": "label",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "customers",
+        "name": "customers_type_customer_types_code_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "type"
+        ],
+        "schemaTo": "public",
+        "tableTo": "customer_types",
+        "columnsTo": [
+          "code"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "customers",
+        "name": "customers_status_customer_statuses_code_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "status"
+        ],
+        "schemaTo": "public",
+        "tableTo": "customer_statuses",
+        "columnsTo": [
+          "code"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "billing_profiles",
+        "name": "billing_profiles_plan_billing_plans_code_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "plan"
+        ],
+        "schemaTo": "public",
+        "tableTo": "billing_plans",
+        "columnsTo": [
+          "code"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "billing_plans",
+        "name": "billing_plans_pkey",
+        "columns": [
+          "code"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "customer_statuses",
+        "name": "customer_statuses_pkey",
+        "columns": [
+          "code"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "customer_types",
+        "name": "customer_types_pkey",
+        "columns": [
+          "code"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "enums\u0000[\"public\",\"customer_status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "enums\u0000[\"public\",\"customer_type\"]"
+    },
+    {
+      "op": "drop",
+      "key": "enums\u0000[\"public\",\"billing_plan\"]"
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"customers\",\"type\"]",
+      "set": {
+        "type": "text",
+        "typeSchema": null
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"customers\",\"status\"]",
+      "set": {
+        "type": "text",
+        "typeSchema": null
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"billing_profiles\",\"plan\"]",
+      "set": {
+        "type": "text",
+        "typeSchema": null
+      }
+    }
+  ]
+}
